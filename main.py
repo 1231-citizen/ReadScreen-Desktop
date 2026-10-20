@@ -52,7 +52,7 @@ from ui import (
     qlabel,
 )
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 REALTIME_INTERVAL_MS = 700
 
 
@@ -69,6 +69,7 @@ class MainWindow(QMainWindow):
         self._side = "w"
         self._last_result = None
         self._last_fen = ""
+        self._fen_stale = False
         self._recognition_busy = False
         self._recognition_source = "manual"
         self._closing = False
@@ -619,6 +620,9 @@ class MainWindow(QMainWindow):
             # 识别失败通常是画面被切走/遮住了。箭头已经不再对应当前画面，
             # 一并清掉防重算标记，等画面回来后同一个局面也能重新分析。
             self._invalidate_advice()
+            # 下面的 FEN 文本框里还是上一次成功的结果：标记为「已失效」，
+            # 避免用户以为这就是当前画面的局面。
+            self._mark_fen_stale(True)
             if self._recognition_source == "manual":
                 self._toast(result.message)
             return
@@ -636,6 +640,7 @@ class MainWindow(QMainWindow):
         self._sync_side_combo(side)
         self._last_fen = result.fen_line(side)
         self.fen_text.setText(self._last_fen)
+        self._mark_fen_stale(False)
         path = self.fen_writer.save(result, side, note=self._recognition_source)
         stamp = time.strftime("%H:%M:%S")
         name = path.name if path else "current.fen"
@@ -651,6 +656,18 @@ class MainWindow(QMainWindow):
             self._invalidate_advice()
         if self._recognition_source == "manual":
             self._toast("已更新 FEN" if self.fen_writer.last_changed else "FEN 没有变化")
+
+    def _mark_fen_stale(self, stale: bool) -> None:
+        """识别失败时把 FEN 标灰，提示这是上一次的旧结果。"""
+        if getattr(self, "_fen_stale", None) == stale:
+            return
+        self._fen_stale = stale
+        if stale:
+            self.fen_text.setStyleSheet("color: #a0a0a0;")
+            self.fen_text.setToolTip("当前画面识别失败，下面是上一次成功识别的结果")
+        else:
+            self.fen_text.setStyleSheet("")
+            self.fen_text.setToolTip("")
 
     def _sync_side_combo(self, side: str) -> None:
         self._side = side

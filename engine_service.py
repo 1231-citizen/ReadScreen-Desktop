@@ -20,8 +20,18 @@ import xiangqi_rules as rules
 from runtime_paths import app_dir
 
 BASE_DIR = Path(__file__).resolve().parent
-ENGINE_REL = Path("pikafish") / "皮卡鱼象棋" / "engines" / "pikafish"
 ENGINE_EXE_NAME = "Pikafish-Windows-x86-64-universal.exe"
+
+# 兼容多种引擎目录布局（按顺序尝试）：
+#   1) <root>/pikafish/                                   — 安装包内置的扁平布局
+#   2) <root>/pikafish/皮卡鱼象棋/engines/pikafish/        — 「皮卡鱼象棋」客户端原目录
+#   3) <root>/皮卡鱼象棋/engines/pikafish/                 — 直接放了客户端文件夹
+ENGINE_SUBDIRS = (
+    Path("pikafish"),
+    Path("pikafish") / "皮卡鱼象棋" / "engines" / "pikafish",
+    Path("皮卡鱼象棋") / "engines" / "pikafish",
+    Path("engines") / "pikafish",
+)
 
 MAX_COUNT = {
     "k": 1, "a": 2, "b": 2, "n": 2, "r": 2, "c": 2, "p": 5,
@@ -41,12 +51,27 @@ def find_engine() -> tuple[Path | None, Path | None]:
         for root in [start, *start.parents]:
             if root not in roots:
                 roots.append(root)
+
+    # 先在每个根目录按已知布局找；再退一步在 pikafish 相关目录里直接找 exe
     for base in roots:
-        candidate = base / ENGINE_REL
-        exe = candidate / ENGINE_EXE_NAME
-        if exe.is_file():
-            nnue = candidate / "pikafish.nnue"
-            return exe, nnue if nnue.is_file() else None
+        for sub in ENGINE_SUBDIRS:
+            candidate = base / sub
+            exe = candidate / ENGINE_EXE_NAME
+            if exe.is_file():
+                nnue = candidate / "pikafish.nnue"
+                return exe, nnue if nnue.is_file() else None
+
+    for base in roots:
+        for pikafish_dir in (base / "pikafish", base / "engines"):
+            if not pikafish_dir.is_dir():
+                continue
+            try:
+                for found in pikafish_dir.rglob(ENGINE_EXE_NAME):
+                    if found.is_file():
+                        nnue = found.parent / "pikafish.nnue"
+                        return found, nnue if nnue.is_file() else None
+            except OSError:
+                continue
     return None, None
 
 
