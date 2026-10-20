@@ -52,7 +52,7 @@ from ui import (
     qlabel,
 )
 
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.6.0"
 REALTIME_INTERVAL_MS = 700
 
 
@@ -456,6 +456,8 @@ class MainWindow(QMainWindow):
         self.btn_clear.clicked.connect(self._clear_events)
         self.chk_snapshot.toggled.connect(self._on_save_snapshots)
         self.panel.value_changed.connect(self._on_sensitivity)
+        self.panel.side_changed.connect(self._on_panel_side)
+        self.panel.engine_toggled.connect(self._on_panel_engine_toggled)
         self.btn_read.clicked.connect(lambda: self._request_recognition("manual"))
         self.btn_copy.clicked.connect(self._copy_fen)
         self.btn_fen_dir.clicked.connect(self._open_fen_dir)
@@ -517,6 +519,8 @@ class MainWindow(QMainWindow):
         if abs(self.panel.slider.value() / 10.0 - threshold) > 0.05:
             self.panel.set_value(threshold)
         self.panel.set_ratio(ratio, threshold)
+        self.panel.set_side(self.side_combo.currentData() or "w")
+        self.panel.set_engine_enabled(self.chk_engine.isChecked())
         self._refresh_meter()
 
         save = bool(state["settings"].get("save_snapshots", True))
@@ -560,6 +564,21 @@ class MainWindow(QMainWindow):
         self.sens_value.setText(f"{value:.1f}%")
         self._refresh_meter()
         self._schedule_session()
+
+    def _on_panel_side(self, side: str) -> None:
+        """面板上点了红/黑：同步到下拉框，走既有的换方逻辑。"""
+        index = self.side_combo.findData(side)
+        if index >= 0 and self.side_combo.currentIndex() != index:
+            self.side_combo.setCurrentIndex(index)
+
+    def _on_panel_engine_toggled(self, enabled: bool) -> None:
+        """面板上开关推荐走法：同步到主界面复选框。"""
+        if self.chk_engine.isChecked() != enabled:
+            self.chk_engine.setChecked(enabled)
+        if not enabled:
+            self._invalidate_advice()
+            if self.engine_worker is not None:
+                self.engine_label.setText("推荐走法已关闭")
 
     def _on_save_snapshots(self, enabled: bool) -> None:
         self.monitor.set_save_snapshots(enabled)

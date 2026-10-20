@@ -11,9 +11,11 @@ import math
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -52,6 +54,20 @@ QLabel#panelRatio {
     font-family: "Cascadia Mono", "Consolas", monospace;
 }
 QLabel#panelRatio[hot="true"] { color: #b5654a; font-weight: 600; }
+/* 红/黑分段按钮用内联样式在 _set_side() 里绘制，见 overlay.py */
+QCheckBox#panelCheck {
+    font-size: 12px;
+    color: #6f5a4a;
+    spacing: 6px;
+}
+QCheckBox#panelCheck::indicator {
+    width: 14px; height: 14px;
+    border: 1px solid rgba(181, 101, 74, 150);
+    border-radius: 4px;
+    background: #fffdfa;
+}
+QCheckBox#panelCheck::indicator:checked { background: #a5583d; border-color: #a5583d; }
+QFrame#panelDivider { background: rgba(212, 163, 115, 80); border: none; }
 """
 
 
@@ -176,6 +192,8 @@ class RegionFrame(QWidget):
 
 class SensitivityPanel(QWidget):
     value_changed = pyqtSignal(float)
+    side_changed = pyqtSignal(str)        # "w" / "b"
+    engine_toggled = pyqtSignal(bool)
 
     def __init__(self) -> None:
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -232,6 +250,41 @@ class SensitivityPanel(QWidget):
         foot.addWidget(self.ratio_label)
         lay.addLayout(foot)
 
+        divider = QFrame()
+        divider.setObjectName("panelDivider")
+        divider.setAttribute(Qt.WA_StyledBackground, True)
+        divider.setFixedHeight(1)
+        lay.addWidget(divider)
+
+        # 轮到哪一方：两个互斥的分段按钮
+        side_row = QHBoxLayout()
+        side_row.setContentsMargins(0, 0, 0, 0)
+        side_row.setSpacing(6)
+        side_title = QLabel("轮到")
+        side_title.setObjectName("panelFootLabel")
+        side_row.addWidget(side_title)
+        self.btn_side_red = QPushButton("红方")
+        self.btn_side_black = QPushButton("黑方")
+        for btn, value in ((self.btn_side_red, "w"), (self.btn_side_black, "b")):
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setFixedHeight(24)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _checked, v=value: self._set_side(v))
+            side_row.addWidget(btn, 1)
+        lay.addLayout(side_row)
+
+        # 推荐走法开关
+        self.chk_engine = QCheckBox("显示推荐走法")
+        self.chk_engine.setObjectName("panelCheck")
+        self.chk_engine.setChecked(True)
+        self.chk_engine.setCursor(Qt.PointingHandCursor)
+        self.chk_engine.setToolTip("关闭后不再画最优走法箭头（引擎也随之停止计算）")
+        self.chk_engine.toggled.connect(self.engine_toggled.emit)
+        lay.addWidget(self.chk_engine)
+
+        self._side = "w"
+        self._set_side("w", emit=False)
         self._threshold = 1.0
         self._ratio = 0.0
 
@@ -257,6 +310,44 @@ class SensitivityPanel(QWidget):
         self.slider.blockSignals(False)
         self.value_label.setText(f"{change_pct:.1f}%")
         self._refresh_ratio()
+
+    def _set_side(self, side: str, emit: bool = True) -> None:
+        side = "w" if side not in ("w", "b") else side
+        if self._side == side and emit:
+            # 点当前已选中的一侧：保持选中，不回退
+            pass
+        self._side = side
+        self.btn_side_red.setChecked(side == "w")
+        self.btn_side_black.setChecked(side == "b")
+        # 直接用内联样式画选中态：属性选择器在动态 QSS 下容易被缓存住不刷新
+        for btn in (self.btn_side_red, self.btn_side_black):
+            if btn.isChecked():
+                btn.setStyleSheet(
+                    "QPushButton { background: #a5583d; border: 1px solid #a5583d;"
+                    " color: #fffdfa; font-weight: 600; border-radius: 7px;"
+                    " font-size: 12px; padding: 3px 0px; }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background: transparent;"
+                    " border: 1px solid rgba(181, 101, 74, 110); color: #8a7362;"
+                    " border-radius: 7px; font-size: 12px; padding: 3px 0px; }"
+                    "QPushButton:hover { border-color: #b5654a; color: #b5654a; }"
+                )
+        if emit:
+            self.side_changed.emit(side)
+
+    def set_side(self, side: str) -> None:
+        """外部同步走子方（不触发信号）。"""
+        if side != self._side:
+            self._set_side(side, emit=False)
+
+    def set_engine_enabled(self, enabled: bool) -> None:
+        """外部同步开关状态（不触发信号）。"""
+        if self.chk_engine.isChecked() != bool(enabled):
+            self.chk_engine.blockSignals(True)
+            self.chk_engine.setChecked(bool(enabled))
+            self.chk_engine.blockSignals(False)
 
     def set_ratio(self, ratio: float, threshold: float | None = None) -> None:
         self._ratio = max(0.0, float(ratio))
