@@ -19,22 +19,41 @@
 
 如果双击没反应，用 `python.exe` 在终端里启动，错误会直接打出来。
 
+## 安装包
+
+已提供 `installer.iss`（Inno Setup 脚本）。它会先生成 onedir 版，再把程序、
+识别模型、皮卡鱼引擎和 NNUE 一起打成一个安装程序：
+
+```powershell
+# 1) 生成 onedir 产物
+& D:\anaconda\envs\labelme\python.exe -m PyInstaller --noconfirm --clean read_screen_onedir.spec
+
+# 2) 把引擎放进产物目录（安装包会一并打包）
+Copy-Item <pikafish>\*.exe,<pikafish>\*.nnue dist\ReadScreenDir\pikafish\
+
+# 3) 编译安装包
+& 'C:\Users\<you>\AppData\Local\Programs\Inno Setup 6\ISCC.exe' installer.iss
+```
+
+产物：`dist\ReadScreen-Setup-<版本>.exe`（约 110 MB，免管理员权限安装）。
+
 ## 打包成 exe
 
-已提供 `read_screen.spec` 和 `build_exe.bat`（需要 labelme 环境里的 PyInstaller）：
+已提供 `read_screen.spec` / `read_screen_onedir.spec` 和 `build_exe.bat`（需要 PyInstaller）：
 
 ```powershell
 cd E:\linux\project\read_screen
 .\build_exe.bat
-# 或手动：
+# 目录版（推荐）
+& D:\anaconda\envs\labelme\python.exe -m PyInstaller --noconfirm --clean read_screen_onedir.spec
+# 单文件版
 & D:\anaconda\envs\labelme\python.exe -m PyInstaller --noconfirm --clean read_screen.spec
 ```
 
-产物有两种：
+产物：
 
-- **推荐**：`dist\ReadScreenDir\` 目录版 + `dist\启动屏间观测.bat` 启动器
-  （启动约 2 秒；批处理由 Explorer 启动，再由它启动 exe，可避开 SmartScreen 拦截）；
-- `dist\备用-单文件版\ReadScreen.exe` 单文件版（约 88 MB）：启动约 5 秒，
+- **推荐**：`dist\ReadScreenDir\` 目录版（启动约 2 秒）
+- `dist\ReadScreen.exe` 单文件版（约 88 MB）：启动约 5 秒，
   PyInstaller 会二次拉起自身，**可能每次启动都触发 SmartScreen**，只作备用。
 
 单文件版说明：
