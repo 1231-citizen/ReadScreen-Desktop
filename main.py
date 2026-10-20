@@ -52,7 +52,7 @@ from ui import (
     qlabel,
 )
 
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 REALTIME_INTERVAL_MS = 700
 
 
@@ -84,9 +84,10 @@ class MainWindow(QMainWindow):
         self._engine_fen = ""
         self._engine_board = None
         self._engine_side = "w"
+        self._engine_cache: dict[str, dict] = {}
         self.engine_worker = None
         if self.engine_exe is not None:
-            self.engine_worker = EngineWorker(self.engine_exe, self.engine_nnue, 1000, self)
+            self.engine_worker = EngineWorker(self.engine_exe, self.engine_nnue, 2000, self)
 
         self.setWindowTitle("屏间观测 · 屏幕区域实时监测")
         self.setWindowIcon(app_icon())
@@ -328,8 +329,9 @@ class MainWindow(QMainWindow):
         engine_row.addSpacing(8)
         engine_row.addWidget(qlabel("思考", "muted"))
         self.think_combo = QComboBox()
-        for label, value in (("0.5 秒", 500), ("1 秒", 1000), ("2 秒", 2000)):
+        for label, value in (("1 秒", 1000), ("2 秒", 2000), ("3 秒", 3000)):
             self.think_combo.addItem(label, value)
+        # 默认 2 秒：1 秒时同一局面每次可能给出不同着法，2 秒开始结果稳定
         self.think_combo.setCurrentIndex(1)
         engine_row.addWidget(self.think_combo)
         engine_row.addStretch(1)
@@ -595,6 +597,9 @@ class MainWindow(QMainWindow):
         self.btn_read.setEnabled(self.monitor.region() is not None)
         if not result.ok:
             self.fen_state.setText("识别失败：" + result.message)
+            # 识别失败通常是画面被切走/遮住了。箭头已经不再对应当前画面，
+            # 一并清掉防重算标记，等画面回来后同一个局面也能重新分析。
+            self._invalidate_advice()
             if self._recognition_source == "manual":
                 self._toast(result.message)
             return
@@ -602,7 +607,7 @@ class MainWindow(QMainWindow):
         info = self.tracker.update(result.fen)
         if info["changed"] and not info["consistent"]:
             self.fen_state.setText("画面变化不像合法走子（识别可能有误），本次不写 FEN")
-            self.frame.clear_advice()
+            self._invalidate_advice()
             if self.engine_worker is not None:
                 self.engine_label.setText("等待稳定局面…")
             return
@@ -624,7 +629,7 @@ class MainWindow(QMainWindow):
         if self.chk_engine.isChecked() and self.engine_worker is not None:
             self._request_engine(result, side)
         else:
-            self.frame.clear_advice()
+            self._invalidate_advice()
         if self._recognition_source == "manual":
             self._toast("已更新 FEN" if self.fen_writer.last_changed else "FEN 没有变化")
 
@@ -638,12 +643,33 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ 引擎
 
+    def _invalidate_advice(self) -> None:
+        """清掉箭头，同时允许同一个局面重新分析。
+
+        否则「移开画面再移回来」时：箭头已被清掉，但 _engine_fen 还留着旧值，
+        相同 FEN 会被 _request_engine 直接跳过，结果就是画不出箭头。
+
+        注意只清 _engine_fen、不清 _engine_cache：同一局面再次出现时直接用回
+        上次的分析结果，避免画面前后切换导致建议来回跳。
+        """
+        self.frame.clear_advice()
+        self._engine_fen = ""
+
     def _request_engine(self, result, side: str) -> None:
         if self.engine_worker is None:
             return
         fen_line = result.fen_line(side)
         if not fen_line or fen_line == self._engine_fen:
             return
+        # 同一局面之前算过：直接复用结果，不重新思考（避免建议来回跳）
+        cached = self._engine_cache.get(fen_line)
+        if cached is not None:
+            self._engine_fen = fen_line
+            self._engine_board = result
+            self._engine_side = side
+            self._apply_engine_result(cached, result, side)
+            return
+
         self._engine_fen = fen_line
         self._engine_board = result
         self._engine_side = side
@@ -651,11 +677,7 @@ class MainWindow(QMainWindow):
         self.frame.clear_advice()
         self.engine_worker.request(fen_line)
 
-    def _on_engine_result(self, payload: dict) -> None:
-        if payload.get("fen") != self._engine_fen:
-            return
-        board = self._engine_board
-        side = self._engine_side
+    def _apply_engine_result(self, payload: dict, board, side: str) -> None:
         move = payload.get("bestmove") or "-"
         if move in ("(none)", "0000", "none"):
             self.engine_label.setText("没有合法着法（将死 / 困毙）")
@@ -682,6 +704,19 @@ class MainWindow(QMainWindow):
         if board is not None:
             self._draw_advice(board, move, short)
 
+    def _on_engine_result(self, payload: dict) -> None:
+        if payload.get("fen") != self._engine_fen:
+            return
+        # 记住结果：同一局面再出现时直接复用，避免建议来回跳
+        fen = payload.get("fen")
+        if fen:
+            self._engine_cache[fen] = payload
+            # 简单限量，避免长时间运行无限增长
+            if len(self._engine_cache) > 64:
+                for stale in list(self._engine_cache)[:-32]:
+                    self._engine_cache.pop(stale, None)
+        self._apply_engine_result(payload, self._engine_board, self._engine_side)
+
     def _draw_advice(self, board, move: str, text: str) -> None:
         if len(move) < 4:
             return
@@ -705,7 +740,7 @@ class MainWindow(QMainWindow):
         self.frame.set_advice(x1, y1, x2, y2, text)
 
     def _on_engine_failed(self, message: str) -> None:
-        self.frame.clear_advice()
+        self._invalidate_advice()
         self.engine_label.setText(message[:80])
 
     def _on_engine_started(self) -> None:
@@ -716,7 +751,7 @@ class MainWindow(QMainWindow):
     def _on_engine_toggled(self, enabled: bool) -> None:
         self._schedule_session()
         if not enabled:
-            self.frame.clear_advice()
+            self._invalidate_advice()
             if self.engine_worker is not None:
                 self.engine_label.setText("引擎已关闭")
             return
@@ -729,10 +764,11 @@ class MainWindow(QMainWindow):
             self._request_engine(self._last_result, self._side)
 
     def _on_think_changed(self, _index: int) -> None:
-        value = int(self.think_combo.currentData() or 1000)
+        value = int(self.think_combo.currentData() or 2000)
         if self.engine_worker is not None:
             self.engine_worker.set_movetime(value)
         self._engine_fen = ""
+        self._engine_cache.clear()      # 改了思考时间，旧结果作废
         self._schedule_session()
         if self.chk_engine.isChecked() and self._last_result is not None:
             self._request_engine(self._last_result, self._side)
@@ -762,9 +798,9 @@ class MainWindow(QMainWindow):
             return
         self._side = side
         self.tracker.reset(side)
-        self._engine_fen = ""
         self._engine_board = None
-        self.frame.clear_advice()
+        self._engine_cache.clear()
+        self._invalidate_advice()
         if self._last_result is not None:
             self._last_fen = self._last_result.fen_line(side)
             self.fen_text.setText(self._last_fen)
@@ -793,7 +829,7 @@ class MainWindow(QMainWindow):
     def _toggle_monitor(self) -> None:
         if self.monitor.is_running():
             self.monitor.stop()
-            self.frame.clear_advice()
+            self._invalidate_advice()
             if self.engine_worker is not None:
                 self.engine_label.setText("引擎待命")
             self._schedule_session()
@@ -851,9 +887,9 @@ class MainWindow(QMainWindow):
                 self._toast(str(exc))
                 return
         self.tracker.reset(self.side_combo.currentData() or "w")
-        self._engine_fen = ""
         self._engine_board = None
-        self.frame.clear_advice()
+        self._engine_cache.clear()
+        self._invalidate_advice()
         if self.engine_worker is not None:
             self.engine_label.setText("引擎待命")
         self._toast("已开始监测这块区域")
@@ -899,7 +935,7 @@ class MainWindow(QMainWindow):
             "fen_auto": self.chk_auto_fen.isChecked(),
             "fen_realtime": self.chk_realtime.isChecked(),
             "engine": self.chk_engine.isChecked(),
-            "think_ms": int(self.think_combo.currentData() or 1000),
+            "think_ms": int(self.think_combo.currentData() or 2000),
             "running": self.monitor.is_running(),
         }
         try:
@@ -935,14 +971,14 @@ class MainWindow(QMainWindow):
         self.chk_engine.blockSignals(True)
         self.chk_engine.setChecked(engine_on)
         self.chk_engine.blockSignals(False)
-        think_ms = int(data.get("think_ms", 1000))
+        think_ms = int(data.get("think_ms", 2000))
         think_index = self.think_combo.findData(think_ms)
         if think_index >= 0:
             self.think_combo.blockSignals(True)
             self.think_combo.setCurrentIndex(think_index)
             self.think_combo.blockSignals(False)
         if self.engine_worker is not None:
-            self.engine_worker.set_movetime(int(self.think_combo.currentData() or 1000))
+            self.engine_worker.set_movetime(int(self.think_combo.currentData() or 2000))
         self.tracker.reset(side)
         if not self.reader.available():
             self.fen_state.setText("缺少模型：models/board_yolo.onnx")
