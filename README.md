@@ -1,128 +1,320 @@
-# 屏间观测 READ SCREEN
+# 屏间观测 · ReadScreen
 
-框选屏幕上的任意一块区域，实时查看它，并在画面出现明显变化时自动记录（含截图）。
-框选区域会保留一个始终置顶的细边框；边框一侧有灵敏度浮层，可以边看实时变化边调阈值。
-如果框的是象棋棋盘，程序会用 YOLO 自动识别棋子、拟合 9×10 网格，把当前局面的 FEN 写到文件，
-再接皮卡鱼引擎在框选区域上画出最优走法。
-原生桌面程序（PyQt5 + onnxruntime + 本地 UCI 引擎），不依赖浏览器，不联网。
+框选屏幕上的任意一块区域，实时监测它的变化并自动留证；
+如果框的是**象棋棋盘**，程序会识别当前局面（FEN），
+再调用本地**皮卡鱼引擎**算出最优走法，直接画在框选区域上。
 
-## 运行
+原生 Windows 桌面程序（PyQt5），不依赖浏览器，**全程离线**，不做任何上传。
 
-双击 `start.bat`，或在项目目录执行：
+---
 
-```powershell
-& D:\anaconda\envs\labelme\python.exe main.py
-```
+## 目录
 
-`labelme` 环境自带 PyQt5 5.15.2 / Pillow / numpy / onnxruntime；`bge_train` 没有 PyQt5，别用它。
-棋盘识别走 ONNX（不装 torch），模型在 `models/board_yolo.onnx`（约 12 MB，随项目提供）。
+- [功能一览](#功能一览)
+- [快速开始](#快速开始)
+- [使用流程](#使用流程)
+- [界面说明](#界面说明)
+- [工作原理](#工作原理)
+- [模块结构](#模块结构)
+- [数据与文件](#数据与文件)
+- [参数速查](#参数速查)
+- [打包与发布](#打包与发布)
+- [常见问题](#常见问题)
+- [已知限制](#已知限制)
+- [开发笔记](#开发笔记)
 
-如果双击没反应，用 `python.exe` 在终端里启动，错误会直接打出来。
+---
 
-## 安装包
+## 功能一览
 
-已提供 `installer.iss`（Inno Setup 脚本）。它会先生成 onedir 版，再把程序、
-识别模型、皮卡鱼引擎和 NNUE 一起打成一个安装程序：
+| 能力 | 说明 |
+| --- | --- |
+| 区域监测 | 框选屏幕任意矩形，10 帧/秒采样，画面变化超阈值即开始记录 |
+| 变化留证 | 每次变化生成一条记录（时间、持续、峰值占比），可选保存截图与缩略图 |
+| 棋盘识别 | YOLO(ONNX) 检测 14 类棋子 → 自动拟合 9×10 网格 → 输出标准 FEN |
+| 走子推断 | 用象棋规则验证前后两个局面，自动推断「轮到谁走」并切换 |
+| 引擎分析 | 本地皮卡鱼 UCI 引擎，给出最优着法、评分、搜索深度 |
+| 画面标注 | 在框选区域上画箭头 + 着法标签，鼠标穿透，不挡操作 |
+| 常驻浮层 | 监测边框与浮动面板始终置顶，关闭程序时一并撤除 |
+| 会话记忆 | 区域、灵敏度、走子方、开关状态写入 session.json，启动自动恢复 |
+| 离线自检 | `--diagnose` 无界面跑一遍识别 + 引擎，输出 JSON |
 
-```powershell
-# 1) 生成 onedir 产物
-& D:\anaconda\envs\labelme\python.exe -m PyInstaller --noconfirm --clean read_screen_onedir.spec
+---
 
-# 2) 把引擎放进产物目录（安装包会一并打包）
-Copy-Item <pikafish>\*.exe,<pikafish>\*.nnue dist\ReadScreenDir\pikafish\
+## 快速开始
 
-# 3) 编译安装包
-& 'C:\Users\<you>\AppData\Local\Programs\Inno Setup 6\ISCC.exe' installer.iss
-```
+### 方式一：安装包（推荐）
 
-产物：`dist\ReadScreen-Setup-<版本>.exe`（约 110 MB，免管理员权限安装）。
+下载 `ReadScreen-Setup-<版本>.exe` 双击安装：
 
-## 打包成 exe
+- **免管理员权限**，装到当前用户目录
+- 已内置 Python 运行时、识别模型、皮卡鱼引擎与 NNUE，装完即用
+- 自动创建桌面 / 开始菜单快捷方式与卸载程序
+- 卸载时**保留** `data/` 目录（截图与 FEN 记录不会被删）
 
-已提供 `read_screen.spec` / `read_screen_onedir.spec` 和 `build_exe.bat`（需要 PyInstaller）：
-
-```powershell
-cd E:\linux\project\read_screen
-.\build_exe.bat
-# 目录版（推荐）
-& D:\anaconda\envs\labelme\python.exe -m PyInstaller --noconfirm --clean read_screen_onedir.spec
-# 单文件版
-& D:\anaconda\envs\labelme\python.exe -m PyInstaller --noconfirm --clean read_screen.spec
-```
-
-产物：
-
-- **推荐**：`dist\ReadScreenDir\` 目录版（启动约 2 秒）
-- `dist\ReadScreen.exe` 单文件版（约 88 MB）：启动约 5 秒，
-  PyInstaller 会二次拉起自身，**可能每次启动都触发 SmartScreen**，只作备用。
-
-单文件版说明：
-
-- 棋盘模型已经打进去；启动时把依赖解压到**当前工作目录**的 `_MEIxxxx`，退出自动删除
-  （用 `runtime_tmpdir="."` 避开 C 盘临时空间不足；请从资源管理器双击，或先 cd 到 exe 所在目录再运行）。
-- 没有代码签名，首次运行 Windows SmartScreen 会提示“已保护你的电脑”：
-  点「更多信息」→「仍要运行」即可，这是未签名 exe 的正常提示。
-- 运行数据（events / fen / session / app.log）写在 exe 旁的 `data\`；如果目录不可写，自动退到 `%APPDATA%\ReadScreen\data`；
-- **皮卡鱼引擎不打进 exe**（体积大且有 GPL 授权），仍按下面「皮卡鱼引擎」一节查找：
-  exe 所在目录及向上几层的 `pikafish\皮卡鱼象棋\engines\pikafish`，或用 `READ_SCREEN_PIKAFISH` / `READ_SCREEN_NNUE` 指定。
-  所以把 exe 放在项目里可以直接用引擎；拷到别处时要把 `pikafish` 目录一起放过去或设环境变量。
-
-重新打目录版（启动快、不会反复弹 SmartScreen）：
+### 方式二：源码运行
 
 ```powershell
-& D:\anaconda\envs\labelme\python.exe -m PyInstaller --noconfirm --clean read_screen_onedir.spec
+pip install -r requirements.txt
+python main.py
 ```
 
-自检（不弹界面，直接跑识别 + 引擎，把结果写 JSON）：
+或双击 `start.bat`。若需指定解释器，设环境变量：
 
 ```powershell
-Start-Process .\dist\ReadScreenDir\ReadScreen.exe -Wait -ArgumentList @(
-  '--diagnose', 'E:\linux\.dsh-tmp\raw_841.png', '--out', 'E:\linux\.dsh-tmp\diag_exe.json')
+$env:READ_SCREEN_PYTHON = 'C:\Python310\pythonw.exe'
 ```
 
-出问题先看 `data\app.log`。
+**依赖**（`requirements.txt`）：
 
-打包时踩到并已修好的坑（换环境重新打包时会再遇到）：
+| 包 | 版本 | 用途 |
+| --- | --- | --- |
+| PyQt5 | >= 5.15 | 界面与浮层 |
+| Pillow | >= 9.0 | 抓屏、图像处理 |
+| numpy | >= 1.23 | 帧差、网格拟合 |
+| onnxruntime | >= 1.12 | 棋盘识别推理（CPU） |
 
-- conda 环境的 `_ctypes`/`pyexpat` 依赖 `Library\bin` 里的 `ffi.dll`、`libexpat.dll` 等，
-  PyInstaller 默认不收集 → spec 里显式加入；
-- PyInstaller 会混用不同来源的 `MSVCP140`/`MSVCP140_1`（14.51 与 14.44），
-  导致 onnxruntime 报“DLL 初始化例程失败” → spec 里统一用 System32 的同一套 VC 运行库；
-- 附加了 `runtime_hook_dll.py`，把 `_MEIPASS` 和 `onnxruntime\capi` 加进 DLL 搜索路径。
+> 不需要安装 torch / ultralytics —— 推理走 ONNX Runtime，模型只有 12 MB。
 
-## 用法
+---
 
-1. 点「框选屏幕区域」，在整屏截图上拖出矩形，回车或点「确认并开始监测」。
-2. 程序立即开始采样（每秒 10 帧），预览区显示这块屏幕的实时画面。
-3. 框选区域外侧会出现：
-   - **监测边框**：始终置顶、鼠标穿透，不影响你操作被监测的窗口；监测中为深赤陶色，暂停后变为浅色。
-   - **浮动面板**：在区域右侧（右侧放不下时自动换到左侧 / 下方 / 上方）。拖动标题或卡片空白处可移动位置，
-     面板上可以直接：
-     - 拖动滑杆调灵敏度阈值
-     - 点「红方 / 黑方」切换当前轮到哪一方走（与主界面的下拉框双向同步）
-     - 勾选「显示推荐走法」开关箭头与引擎计算
-     面板底部实时显示这块区域的「当前变化」。
-4. 主窗口的「保存检测画面（生成截图）」默认勾选；取消后仍会记录变化的时间和峰值，但不写截图文件。
-5. 变化面积超过阈值时开始记录；画面安静 1.2 秒后收尾，生成一条记录。
-6. 点记录打开当时的截图；未保存画面时记录上会标注「无截图」。「清空」按两次确认，会同时删除截图文件。
+## 使用流程
 
-区域、灵敏度、是否保存画面、是否在监测都会写进 `data/session.json`，下次启动自动恢复（连同边框和浮层）。
+1. 点「框选屏幕区域」，在整屏截图上拖出矩形，回车或点「确认并开始监测」
+2. 程序立即以 10 帧/秒采样，预览区显示这块屏幕的实时画面
+3. 框选区域外侧出现**监测边框**与**浮动面板**（见下节）
+4. 画面变化超过阈值 → 开始记录；画面安静 1.2 秒后收尾，生成一条记录
+5. 点记录打开当时的截图；「清空」按两次确认，会同时删除截图文件
 
-## 棋盘识别与 FEN
+如果框的是象棋棋盘，识别与引擎会自动开始工作，无需额外操作。
 
-框选的范围把**整块棋盘**包进来即可，不用卡着边线。程序会自动做三件事：
+---
 
-1. 用 YOLO 检测 14 类棋子（红黑各 7 类），丢掉尺寸异常的误检；
-2. 用棋子中心自动拟合 9 列 × 10 行的网格，并搜索行/列偏移，让双方将帅落在九宫内；
-3. 根据红帅在上还是在下自动判断画面朝向，输出标准 FEN。
+## 界面说明
 
-- 默认开启**实时识别**：监测期间每 0.7 秒取最近一帧识别一次（CPU 约 0.1–0.3 秒/次，不占 GPU），
-  走子后 FEN 文件通常在 1 秒内更新。
-- 也可以关掉「实时识别」，保留「变化后识别」（画面稳定后识别一次），或随时点「识别棋盘」手动识别。
-- 识别结果写到 `data/fen/current.fen`；内容没变时不重复写，历史追加到 `data/fen/history.jsonl`。
-- 面板里可以复制 FEN、打开 FEN 目录；「轮到」选择器决定 FEN 的走子方字段（单张画面看不出轮到谁）。
-- 前后两个局面会用象棋规则验证是不是一步合法走子，能验证时自动推断并切换「轮到」。
-- 状态行会显示识别到的棋子数、平均置信度和耗时。红方在下、黑方在下两种朝向都支持。
+### 主窗口
+
+```
+┌────────────────────────────────────────────────┬──────────────────┐
+│ 屏间观测 READ SCREEN              ● 监测中      │  监测控制         │
+├────────────────────────────────────────────────┤  区域 / 状态 / 灵敏度│
+│  实时画面                                       │  [开始监测]       │
+│  ┌──────────────────────────────┐              ├──────────────────┤
+│  │                              │              │  变化记录 (n)  清空│
+│  │      （框选区域实时预览）      │              │  ▸ 12:53:03  1.3s │
+│  │                              │              │  ▸ 12:53:04  0.6s │
+│  └──────────────────────────────┘              │                   │
+│  当前变化 0.00% ▁▁▁▁          更新 12:53:27     │                   │
+├────────────────────────────────────────────────┤                   │
+│  棋盘 FEN  32 枚棋子 · 置信 0.98 · 已更新        │                   │
+│  rnbakabnr/9/1c2c4/...            [识别][复制]  │                   │
+│  ☑ 实时识别  ☑ 变化后识别  轮到[黑方▾]           │                   │
+│  ☑ 引擎最优走法  思考[2 秒▾]      b2b6 · 红优 60 │                   │
+└────────────────────────────────────────────────┴──────────────────┘
+```
+
+### 浮动面板（监测框一侧）
+
+紧贴框选区域外侧，右侧放不下时自动换到左侧 / 下方 / 上方。可拖动标题或卡片空白处移动位置。
+
+| 控件 | 作用 |
+| --- | --- |
+| 灵敏度滑杆 | 0.2% – 20%，拖动即时生效 |
+| 当前变化 | 实时显示这块区域的画面变化面积占比，超标时变色加粗 |
+| **轮到 红方 / 黑方** | 切换走子方，与主界面下拉框**双向同步** |
+| **显示推荐走法** | 一键开关箭头与引擎计算，关闭后立即清除箭头 |
+
+### 监测边框
+
+- 始终置顶、**鼠标事件完全穿透**，不影响操作被监测的窗口
+- 监测中为深赤陶色，暂停后变浅色
+- 最优走法箭头画在框内，带「着法 + 评分」小标签
+
+---
+
+## 工作原理
+
+### 数据流
+
+```
+                    ┌─────────────────────────────────────┐
+                    │  屏幕（被监测窗口 / 游戏）            │
+                    └───────────────┬─────────────────────┘
+                                    │ ImageGrab 10 fps
+                                    ▼
+   ┌────────────────────────────────────────────────────────┐
+   │ Monitor（后台线程）                                      │
+   │  · grab_region() 裁剪出框选区域                          │
+   │  · 灰度差分：单像素差 > 18 记为变化像素                   │
+   │  · 变化占比 ≥ 灵敏度 → 触发事件；安静 1.2s 收尾           │
+   └──────┬───────────────────────────────┬─────────────────┘
+          │ frame_ready(预览)              │ event_recorded(记录)
+          ▼                                ▼
+   ┌──────────────┐                ┌──────────────────┐
+   │ 主窗口预览    │                │ data/events/ 截图 │
+   └──────────────┘                └──────────────────┘
+          │ latest_image()
+          ▼
+   ┌────────────────────────────────────────────────────────┐
+   │ RecognitionWorker（QThread，模型只加载一次）              │
+   │  · BoardReader.recognize() → YOLO 检测 → 网格拟合 → FEN  │
+   └──────┬─────────────────────────────────────────────────┘
+          │ BoardResult
+          ▼
+   ┌──────────────────┐        ┌────────────────────────────┐
+   │ FenTracker        │ 推断   │ FenWriter                  │
+   │ 走子方 / 合法性   │───────▶│ data/fen/current.fen        │
+   └──────┬───────────┘        │ data/fen/history.jsonl     │
+          │                     └────────────────────────────┘
+          ▼
+   ┌────────────────────────────────────────────────────────┐
+   │ EngineWorker（QThread + 常驻 UCI 子进程）                │
+   │  · 相同 FEN 走缓存，不重复计算                            │
+   │  · go movetime 2000 → bestmove / score / depth          │
+   └──────┬─────────────────────────────────────────────────┘
+          ▼
+   ┌──────────────────────┐
+   │ RegionFrame.set_advice│ → 箭头 + 标签
+   └──────────────────────┘
+```
+
+### 1. 采集与变化检测（`monitor.py`）
+
+- 固定 10 帧/秒；每次抓图后转灰度，与上一帧逐像素比较
+- 单像素灰度差 **> 18** 记为变化像素；变化像素占比 ≥ 灵敏度（0.2%–20%）时开始一次「事件」
+- 画面安静满 **1.2 秒** 且持续 ≥ **0.6 秒** 才落盘，避免抖动产生碎片记录
+- 只保留最近 **200** 条记录，超出自动删除最旧的截图
+- 采集在独立线程，通过 Qt 信号把预览与状态送回主线程
+
+### 2. 棋盘识别（`board_reader.py`）
+
+**输入**：框选区域的 RGB 图像（可带边距，不需要卡着棋盘线）
+
+1. **Letterbox** 缩放到 960×960（等比 + 灰色 114 填充），归一化后送入 ONNX
+2. **YOLO 检测** 14 类棋子，置信度阈值 0.30
+   - 类别顺序：`['r','n','b','k','a','c','p','R','N','B','K','A','C','P']`
+   - 小写 = 黑方，大写 = 红方
+3. **去异常**：按棋子尺寸中位数过滤（0.55×–1.6× 之外视为误检）
+4. **网格拟合**：对 x / y 方向分别一维聚类，再用最小二乘拟合等距格点
+   - 格点跨度超过 9（列）/ 10（行）时，丢弃计数最少的离群簇，迭代重拟合
+5. **行列偏移搜索**：枚举所有可能的行列偏移，让双方将帅都落在九宫内
+6. **朝向判定**：同时尝试「正置」与「180° 旋转」，用象棋规则打分取最优
+7. **合法性校验**（不通过则报错而不是输出错误局面）：
+   - 双方将帅各恰好 1 个，且都在九宫内
+   - 各兵种数量不超过上限（车马炮士象各 2、兵 5）
+   - 象在七个合法点位上、兵不在己方底线等加分项
+
+**输出** `BoardResult`：FEN、棋子数、平均置信度、是否旋转、`x0/dx/y0/dy` 网格参数、耗时。
+
+> `x0 / dx / y0 / dy` 是画箭头用的：把「第 r 行第 c 列」换算成裁剪图里的像素坐标。
+
+### 3. 走子方推断（`engine_service.FenTracker`）
+
+单张静态画面**无法**看出轮到谁走，所以：
+
+- 初始值取自「轮到」下拉框（默认红方）
+- 画面变化时，用 `xiangqi_rules` 枚举**红黑双方所有合法着法**，尝试走一步后
+  是否与新局面完全一致
+  - 命中 → 确定是哪方走的 → 轮到对方，并记录上一步（UCI）
+  - 未命中 → 连续 2 次看到同一个新局面才接受为基准，并保持原走子方
+- 这样既不会因为棋子移动动画 / 瞬时误检把基准带偏，也能在稳定后恢复
+
+### 4. 引擎分析（`engine_service.py`）
+
+- 常驻一个 UCI 子进程（`Pikafish-Windows-x86-64-universal.exe`）
+- 启动：`uci` → `uciok` → `setoption EvalFile <nnue>` → `Threads 2` → `Hash 128` → `isready`
+- 分析：`position fen <FEN>` + `go movetime 2000`
+- 读取 `info ... depth / score / pv`，直到 `bestmove`
+- **送引擎前先校验局面**：非法 FEN 会让皮卡鱼直接退出，所以宁可报错也不发
+
+**评分换算**：引擎返回的是「轮到方视角」，统一换算成红方视角（正数 = 红优）后显示。
+
+**结果缓存**：同一 FEN 分析过就存起来（上限 64 条），画面来回切换时直接复用，
+既不重复计算，也避免建议来回跳。换区域 / 换走子方 / 改思考时间时清空。
+
+### 5. 浮层绘制与截屏排除
+
+矛盾点：箭头画在框选区域里，会被下一次识别当成棋子。
+
+解决：箭头与面板都调用 Windows 的
+`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` ——
+**用户看得见，但屏幕截图抓不到**。因此：
+
+- 识别结果永远来自干净画面，没有反馈环
+- 外部录屏也看不到这些浮层（等于顺带做了防录屏）
+
+### 6. 线程模型
+
+| 线程 | 职责 |
+| --- | --- |
+| 主线程（Qt） | 界面、浮层绘制、定时器 |
+| Monitor 采集线程 | 抓屏、帧差、事件落盘 |
+| RecognitionWorker | ONNX 推理（模型只加载一次） |
+| EngineWorker | UCI 读写；只保留最新一次请求，避免积压 |
+
+所有跨线程结果都通过 Qt 信号回到主线程，界面不会被阻塞。
+
+---
+
+## 模块结构
+
+```
+read_screen/
+├── main.py                 主窗口：界面装配、事件编排、会话记忆
+├── monitor.py              采集线程、灰度差分、事件记录（Monitor 类）
+├── selection.py            整屏框选层（拖拽出矩形）
+├── overlay.py              RegionFrame（边框 + 箭头）/ SensitivityPanel（浮动面板）
+├── board_reader.py         YOLO(ONNX) 棋子检测 + 网格拟合 + FEN 生成
+├── fen_service.py          FenWriter（落盘）+ RecognitionWorker（识别线程）
+├── engine_service.py       皮卡鱼 UCI 封装 + FenTracker（走子推断）+ EngineWorker
+├── xiangqi_rules.py        象棋走法规则（合法着法生成、perft 自检）
+├── ui.py                   主题、通用控件、自绘 CheckBox
+├── runtime_paths.py        源码 / 打包后的路径解析
+├── runtime_hook_dll.py     PyInstaller 运行时钩子（DLL 搜索路径）
+├── models/board_yolo.onnx  棋盘识别模型（约 12 MB）
+├── assets/                 图标
+├── read_screen.spec        单文件版打包配置
+├── read_screen_onedir.spec 目录版打包配置（推荐）
+├── installer.iss           Inno Setup 安装包脚本
+├── build_exe.bat           一键打包 exe
+└── requirements.txt
+```
+
+### 关键类与入口
+
+| 模块 | 成员 | 说明 |
+| --- | --- | --- |
+| `monitor` | `Monitor` | `set_region / start / stop / stats / events / latest_image` |
+| `monitor` | `grab_region()` | 单个区域抓屏；测试时可替换为假实现 |
+| `board_reader` | `BoardReader.recognize()` | 输入 PIL 图像，返回 `BoardResult` |
+| `board_reader` | `--diagnose` 支持 | 命令行直接跑识别 |
+| `fen_service` | `FenWriter.save()` | 内容不变则不重复写，历史自动截断 |
+| `engine_service` | `find_engine()` | 多布局自动查找引擎 |
+| `engine_service` | `PikafishEngine.analyze()` | 一次分析，返回 bestmove/score/depth |
+| `engine_service` | `FenTracker.update()` | 输入新 FEN，返回走子方与上一步 |
+| `xiangqi_rules` | `legal_moves()` / `perft()` | 走法生成与回归自检 |
+
+---
+
+## 数据与文件
+
+运行时数据默认写在**程序旁**的 `data/`：
+
+| 路径 | 内容 |
+| --- | --- |
+| `data/events/` | 变化截图与缩略图（开启保存时） |
+| `data/events.jsonl` | 记录索引（每行一条 JSON） |
+| `data/fen/current.fen` | 当前局面的 FEN（单行） |
+| `data/fen/history.jsonl` | FEN 历史（超过 512 KB 自动截断保留最近 400 行） |
+| `data/session.json` | 区域、灵敏度、走子方、开关状态 |
+| `data/app.log` | 异常日志（启动失败 / 未捕获异常） |
+
+**目录不可写时的回退顺序**（`runtime_paths.data_dir()`）：
+
+1. `<程序目录>/data`（安装包默认）
+2. `%APPDATA%/ReadScreen/data`
+3. `~/.read_screen/data`
+4. `<当前工作目录>/data`
 
 FEN 文件示例：
 
@@ -130,71 +322,192 @@ FEN 文件示例：
 2bakab2/4n4/1c2c1n2/p1R1p1p1p/2p6/6P2/P1P1P2rP/1CN1CrN2/6R2/2BAKAB2 b - - 0 1
 ```
 
-模型来源与重新导出见 `models/README.md`。
+---
 
-## 皮卡鱼引擎（最优走法）
+## 参数速查
 
-默认引擎路径：
+### 监测（`monitor.py`）
 
-```
-E:\linux\project\pikafish\皮卡鱼象棋\engines\pikafish\
-├─ Pikafish-Windows-x86-64-universal.exe
-└─ pikafish.nnue
-```
+| 常量 | 值 | 含义 |
+| --- | --- | --- |
+| `CAPTURE_FPS` | 10 | 采样帧率 |
+| `DIFF_PIXEL` | 18 | 单像素灰度差阈值 |
+| `EVENT_COOLDOWN_MS` | 1200 | 安静多久结束一次事件 |
+| `MIN_EVENT_MS` | 600 | 短于此时长不记录 |
+| `MAX_EVENTS` | 200 | 最多保留记录数 |
+| `PREVIEW_MAX_WIDTH` | 1600 | 预览图最大宽度 |
 
-程序会在工作区里自动查找；也可以用环境变量 `READ_SCREEN_PIKAFISH` / `READ_SCREEN_NNUE` 指定。
-找不到引擎时「引擎最优走法」会自动禁用。
+### 识别（`board_reader.py`）
 
-- 每识别出一个**新**局面就送引擎分析一次（默认思考 1 秒，可选 0.5 / 2 秒），相同 FEN 不会重复分析。
-- 面板显示着法、红优/黑优（已换算成红方视角）、搜索深度和耗时。
-- 同时会在框选区域上画一支箭头和「着法 + 评分」小标签，鼠标穿透，不影响操作。
-- 引擎进程常驻，分析在后台线程；窗口关闭时会自动退出。
+| 常量 | 值 | 含义 |
+| --- | --- | --- |
+| `IMG_SIZE` | 960 | 推理输入边长 |
+| `CONF_THRESHOLD` | 0.30 | 检测置信度阈值 |
+| `MAX_COUNT` | 车马炮士象各 2、兵 5 | 合法性上限 |
 
-> 浮层与箭头调用了 Windows 的 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`：
-> 它们不会进入本程序的屏幕截图和棋盘识别（否则箭头会被当成棋子），也不会出现在外部录屏里。
-> 这是为了避免“识别→画箭头→箭头又被识别”的反馈。
-
-## 判定规则
+### 引擎与界面
 
 | 项 | 值 |
 | --- | --- |
-| 采样帧率 | 10 帧/秒（固定） |
-| 单像素变化阈值 | 灰度差 > 18 |
-| 触发阈值 | 变化像素占比 ≥ 灵敏度（0.2%–20%，默认 1.0%） |
-| 事件合并 | 安静 1.2 秒后结束 |
-| 最短记录 | 0.6 秒 |
-| 记录上限 | 最近 200 条，超出自动删除最旧的截图 |
-| 画面保存 | 默认开启，可随时取消；关闭后只记录时间与峰值 |
+| 思考时间 | 默认 **2 秒**，可选 1 / 2 / 3 秒 |
+| 实时识别间隔 | 0.7 秒（`REALTIME_INTERVAL_MS`） |
+| 引擎线程 / Hash | 2 / 128 MB |
+| 结果缓存 | 最多 64 条 |
 
-## 文件
+> **为什么默认 2 秒**：实测同一局面 1 秒思考时 5 次给出 4 个不同着法
+> （`a1d1` / `b2b6` / `a1h1` / `i1d1`），2 秒时 3 次全一致。
 
-```
-main.py          主窗口与交互
-monitor.py       采集线程、帧差、事件记录
-selection.py     整屏框选层
-overlay.py       区域边框与浮动灵敏度面板
-board_reader.py  YOLO(ONNX) 棋子检测 + 网格拟合 + FEN
-fen_service.py   FEN 落盘与后台识别线程
-engine_service.py 皮卡鱼 UCI 封装、走子方推断、引擎线程
-xiangqi_rules.py 象棋走法规则（合法局面 / 走子方推断）
-ui.py            主题与控件
-models/board_yolo.onnx  棋盘识别模型
-data/events/     开启保存时的截图与缩略图（自动生成）
-data/events.jsonl 记录索引（自动生成）
-data/fen/current.fen   当前局面的 FEN（自动生成）
-data/fen/history.jsonl FEN 历史（自动生成）
-data/session.json 区域、灵敏度、FEN 选项的记忆（自动生成）
+---
+
+## 打包与发布
+
+### 打包 exe
+
+```powershell
+.uild_exe.bat
 ```
 
-## 限制
+或手动：
 
-- 只支持同时监测一个区域；换区域会重新开始。
-- 棋盘识别依赖完整画面：棋子被手/弹窗挡住、棋盘只露出一部分、或者画面缩放过大，都可能识别失败；失败时状态行会给出原因，不会写坏 `current.fen`。
-- 一张静态画面无法判断轮到谁走：初始按「轮到」下拉框（默认红方）；出现第一次合法走子后会自动推断并切换。
-- 引擎只分析合法局面；识别结果不合法时不会发送给引擎，避免引擎进程退出。
-- 灵敏度浮层是置顶窗口，会盖住它下面的内容；不需要时可以把面板拖到其他角落。
-- 锁屏、远程桌面断开、显示器分辨率切换时可能采不到画面，连续失败会自动停止并在界面上提示。
-- 多显示器按整个虚拟桌面框选，坐标会正确换算。
-- 为保证金坐标一致，程序关闭了 Qt 的高 DPI 缩放；在 125% 缩放下界面会偏小，但框选与监测坐标仍准确。
-- 画面和记录全部留在本机，不做任何上传。
-- 关闭主窗口会立即撤掉边框/灵敏度面板/箭头并退出程序；如果上次退出时正在监测，下次启动仍会自动恢复。
+```powershell
+# 目录版（推荐，启动约 2 秒）
+python -m PyInstaller --noconfirm --clean read_screen_onedir.spec
+
+# 单文件版（约 88 MB，启动约 5 秒）
+python -m PyInstaller --noconfirm --clean read_screen.spec
+```
+
+> 注意两个 spec 不能混用：`read_screen.spec` 是单文件版，
+> 目录版必须用 `read_screen_onedir.spec`。
+
+### 生成安装包
+
+1. 先生成目录版产物
+2. 把引擎放进产物目录（安装包会一并打包）：
+
+```powershell
+Copy-Item <pikafish>\*.exe,<pikafish>\*.nnue dist\ReadScreenDir\pikafish\
+```
+
+3. 用 Inno Setup 编译：
+
+```powershell
+& 'ISCC.exe' installer.iss
+```
+
+产物：`dist\ReadScreen-Setup-<版本>.exe`（约 110 MB，免管理员权限）。
+
+### 自检
+
+不弹界面，直接跑一遍「识别 + 引擎」，把结果写 JSON：
+
+```powershell
+.\dist\ReadScreenDir\ReadScreen.exe --diagnose <图片> --out <结果.json>
+```
+
+输出包含：版本、是否打包运行、数据目录、模型路径、引擎路径、
+识别出的 FEN / 棋子数 / 耗时、引擎的最优着法与深度。
+
+---
+
+## 常见问题
+
+### 启动就卡住，几秒后闪退
+
+**十有八九是第三方软件注入导致**，不是本程序的问题。
+
+排查：查看 Windows 事件查看器 → Windows 日志 → 应用程序，
+找「应用程序错误」条目里的 **出错模块名称**：
+
+- 如果是 `GPP64.dll`（游戏加加等游戏辅助/覆盖层软件）→ **退出该软件**再启动
+- 如果是 `ntdll.dll` 且伴随上述 DLL → 同上，属于连带崩溃
+
+验证方式：源码模式 `python main.py` 能正常启动，只有打包版崩溃，
+基本可以确定是注入类软件与 PyInstaller bootloader 的兼容问题。
+
+### 提示「未找到皮卡鱼引擎」
+
+程序按以下顺序查找：
+
+1. `<程序目录>/pikafish/`
+2. `<程序目录>/pikafish/皮卡鱼象棋/engines/pikafish/`
+3. `<程序目录>/皮卡鱼象棋/engines/pikafish/`
+4. `<程序目录>/engines/pikafish/`
+5. 仍找不到则在 `pikafish/` 与 `engines/` 下**递归搜索**引擎可执行文件
+6. 都没有 → 用环境变量
+
+```powershell
+$env:READ_SCREEN_PIKAFISH = '...\Pikafish-Windows-x86-64-universal.exe'
+$env:READ_SCREEN_NNUE     = '...\pikafish.nnue'
+```
+
+> **NNUE 必须与引擎版本匹配**，否则引擎会报
+> `Network evaluation parameters compatible with the engine must be available` 并退出。
+> 下载：<https://github.com/official-pikafish/Networks/releases/download/master-net/pikafish.nnue>
+
+### 识别失败但 FEN 还显示着
+
+这是**设计如此**：FEN 文本框会**变灰**并提示「当前画面识别失败，下面是上一次的结果」。
+画面切回来后会恢复正常颜色并继续更新。
+
+### 移开画面再移回，不给出推荐走法
+
+已修复（v1.5.2）：识别失败时会同时清掉「已分析」标记，同一局面再次出现会重新分析；
+同时结果有缓存，建议不会来回跳。
+
+### 首次运行提示「Windows 已保护你的电脑」
+
+程序未做代码签名，属正常提示。点「更多信息」→「仍要运行」。
+单文件版每次启动都可能提示，建议用**目录版**或安装包。
+
+### 界面偏小 / 模糊
+
+程序为保证框选坐标准确，关闭了 Qt 的高 DPI 缩放。
+在 125% / 150% 缩放下界面会偏小，但**框选与监测坐标仍然准确**。
+
+---
+
+## 已知限制
+
+- 只支持同时监测**一个**区域；换区域会重新开始
+- 棋盘识别依赖完整画面：棋子被手/弹窗挡住、棋盘只露出一部分、缩放过大都可能失败
+- 一张静态画面无法判断走子方；出现第一次合法走子后才会自动推断
+- 引擎只分析合法局面；识别结果不合法时不会发送，避免引擎进程退出
+- 浮层是置顶窗口，会盖住它下面的内容（可拖到其他角落）
+- 锁屏、远程桌面断开、分辨率切换时可能采不到画面，连续失败会自动停止并提示
+- 多显示器按整个虚拟桌面框选，坐标会正确换算
+- 画面与记录全部留在本机，不上传
+
+---
+
+## 开发笔记
+
+打包时踩过并已修好的坑，换环境重新打包时会再遇到：
+
+| 问题 | 现象 | 解法 |
+| --- | --- | --- |
+| conda DLL 未收集 | exe 启动即 `ImportError: _ctypes` | spec 里显式加入 `Library\bin` 的 `ffi.dll`、`libexpat.dll` 等 |
+| VC 运行库版本混用 | onnxruntime 报「DLL 初始化例程失败」 | spec 里统一换成 System32 的同一套 `MSVCP140*` |
+| DLL 搜索路径 | 打包后找不到 onnxruntime 依赖 | `runtime_hook_dll.py` 把 `_MEIPASS` 与 `onnxruntime\capi` 加入搜索路径 |
+| 单文件版解压空间 | C 盘临时目录不足 → `Could not create temporary directory` | `runtime_tmpdir="."` 改为解压到当前目录 |
+| 关闭后浮层残留 | 主窗口关了，边框/面板还在且点不掉 | `closeEvent` 先撤浮层再停线程，并用 `_closing` 挡住排队信号 |
+| 建议不恢复 | 移开画面再移回没有箭头 | 清箭头时同步清 `_engine_fen`，允许同局面重算 |
+| 引擎路径不匹配 | 装完提示「未找到皮卡鱼引擎」 | `find_engine()` 支持多种目录布局 + 递归兜底 |
+
+### 规则自检
+
+`xiangqi_rules.py` 自带 perft 对拍，改走法规则后务必运行：
+
+```powershell
+python -c "import xiangqi_rules as r; r.self_test()"
+```
+
+---
+
+## 致谢与许可
+
+- [Pikafish](https://github.com/official-pikafish/Pikafish) —— 中国象棋 UCI 引擎（GPL-3.0）
+- 棋盘识别模型在本项目中训练与导出（YOLOv8n → ONNX）
+
+皮卡鱼引擎按其 GPL-3.0 许可分发；本项目源码不含其二进制，
+安装包内的引擎副本请遵循原许可条款。
